@@ -20,6 +20,7 @@ from typing import Any
 ALLOWED_API_BASES = (
     "https://www.codebuddy.cn",
     "https://copilot.tencent.com",
+    "https://www.workbuddy.cn",
 )
 DEFAULT_DOMAIN = "www.codebuddy.cn"
 STATUS_PATHS = (
@@ -175,6 +176,40 @@ def load_creds() -> dict[str, str]:
     }
 
 
+def load_multi_creds() -> list[dict[str, str]] | None:
+    """读取 WB_ACCOUNTS（JSON 数组，可多账号）；未设置返回 None。"""
+    raw = _env("WB_ACCOUNTS")
+    if not raw:
+        return None
+    try:
+        arr = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise CheckinError(f"WB_ACCOUNTS 不是合法 JSON：{exc}", EXIT_USAGE) from exc
+    if isinstance(arr, dict):
+        arr = [arr]
+    if not isinstance(arr, list) or not arr:
+        raise CheckinError("WB_ACCOUNTS 必须是非空 JSON 数组", EXIT_USAGE)
+    out: list[dict[str, str]] = []
+    for item in arr:
+        if not isinstance(item, dict):
+            continue
+        access = str(item.get("access_token") or "").strip()
+        refresh = str(item.get("refresh_token") or "").strip()
+        if not access and not refresh:
+            continue
+        domain = str(item.get("domain") or "").strip() or "www.workbuddy.cn"
+        out.append({
+            "access_token": access,
+            "refresh_token": refresh,
+            "uid": str(item.get("uid") or "").strip(),
+            "domain": domain,
+            "enterprise_id": str(item.get("enterprise_id") or "").strip(),
+        })
+    if not out:
+        raise CheckinError("WB_ACCOUNTS 里没有可用条目", EXIT_USAGE)
+    return out
+
+
 def _redact(text: str, creds: dict[str, str]) -> str:
     cleaned = text
     for key in ("access_token", "refresh_token", "uid", "enterprise_id"):
@@ -245,8 +280,11 @@ def api_bases() -> list[str]:
             )
         rest = [base for base in ALLOWED_API_BASES if base != configured]
         return [configured, *rest]
-    domain = (_env("WORKBUDDY_DOMAIN") or DEFAULT_DOMAIN).lower()
-    preferred = f"https://{domain}" if domain in {"www.codebuddy.cn", "copilot.tencent.com"} else ""
+    cur_domain = ""
+    if _CREDS_OVERRIDE:
+        cur_domain = str(_CREDS_OVERRIDE.get("domain") or "").lower()
+    domain = (_env("WORKBUDDY_DOMAIN") or cur_domain or DEFAULT_DOMAIN).lower()
+    preferred = f"https://{domain}" if domain in {"www.codebuddy.cn", "copilot.tencent.com", "www.workbuddy.cn"} else ""
     if preferred in ALLOWED_API_BASES:
         rest = [base for base in ALLOWED_API_BASES if base != preferred]
         return [preferred, *rest]
@@ -2248,8 +2286,11 @@ def perform(status_only: bool, creds: dict[str, str]) -> int:
     return finish_checkin(payload, creds, claim_base, before, before_error, claimed=True)
 
 
+_CREDS_OVERRIDE: dict[str, str] | None = None
+
+
 def run(status_only: bool) -> int:
-    creds = load_creds()
+    creds = _CREDS_OVERRIDE or load_creds()
     if not creds["access_token"]:
         creds["access_token"] = refresh_access_token(creds)
         creds["_did_refresh"] = "1"
@@ -2274,6 +2315,24 @@ def main(argv: list[str] | None = None) -> int:
         help="只查询今日签到状态，不领取",
     )
     args = parser.parse_args(argv)
+    global _CREDS_OVERRIDE
+    multi = load_multi_creds()
+    if multi is not None:
+        rc = 0
+        for idx, creds in enumerate(multi, 1):
+            _CREDS_OVERRIDE = creds
+            label = creds.get("uid") or "account-%d" % idx
+            try:
+                one = run(status_only=args.status)
+            except CheckinError as exc:
+                payload: dict[str, Any] = {"account": idx, "uid": label, "result": "ERROR", "report": str(exc)}
+                if exc.details:
+                    payload.update(exc.details)
+                emit(payload)
+                one = exc.exit_code
+            if one != 0:
+                rc = 1
+        return rc
     try:
         return run(status_only=args.status)
     except CheckinError as exc:

@@ -24,6 +24,8 @@ jobs:
 
       - name: Claim daily credits
         env:
+          # 多账号：WB_ACCOUNTS = JSON 数组（每个 {uid, access_token, refresh_token, domain}）
+          WB_ACCOUNTS: ${{ secrets.WB_ACCOUNTS }}
           WORKBUDDY_ACCESS_TOKEN: ${{ secrets.WORKBUDDY_ACCESS_TOKEN }}
           WORKBUDDY_REFRESH_TOKEN: ${{ secrets.WORKBUDDY_REFRESH_TOKEN }}
           WORKBUDDY_UID: ${{ secrets.WORKBUDDY_UID }}
