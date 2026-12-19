@@ -26,6 +26,9 @@ jobs:
         env:
           # 多账号：WB_ACCOUNTS = JSON 数组（每个 {uid, access_token, refresh_token, domain}）
           WB_ACCOUNTS: ${{ secrets.WB_ACCOUNTS }}
+          # 共享登态存储：优先从私有仓库读最新登态，跑完把刷新后的 token 写回
+          WB_STORE_REPO: qiutiannb/wb-account-store
+          WB_GH_PAT: ${{ secrets.WB_GH_PAT }}
           WORKBUDDY_ACCESS_TOKEN: ${{ secrets.WORKBUDDY_ACCESS_TOKEN }}
           WORKBUDDY_REFRESH_TOKEN: ${{ secrets.WORKBUDDY_REFRESH_TOKEN }}
           WORKBUDDY_UID: ${{ secrets.WORKBUDDY_UID }}

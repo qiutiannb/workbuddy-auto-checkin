@@ -2140,6 +2140,9 @@ def refresh_access_token(creds: dict[str, str]) -> str:
         token = _string_field(body, "accessToken") or _string_field(body, "access_token")
         code = body.get("code")
         if 200 <= status < 300 and code in {0, 200, None} and token and not _is_encrypted_token(token):
+            new_refresh = _string_field(body, "refreshToken") or _string_field(body, "refresh_token")
+            if new_refresh and not _is_encrypted_token(new_refresh):
+                creds["refresh_token"] = new_refresh
             return token
         detail = _safe_api_detail(status, body, creds)
         last = f"刷新登录态失败（{detail}）"
@@ -2307,6 +2310,72 @@ def run(status_only: bool) -> int:
         return perform(status_only, creds)
 
 
+def _gh_store_repo() -> str:
+    return _env("WB_STORE_REPO")
+
+
+def _gh_store_token() -> str:
+    return _env("WB_GH_PAT")
+
+
+def _gh_store_path() -> str:
+    return _env("WB_STORE_PATH") or "accounts.json"
+
+
+def _gh_api(method: str, url: str, token: str, payload: dict[str, Any] | None = None) -> tuple[int, dict[str, Any] | None]:
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("Authorization", "Bearer " + token)
+    req.add_header("Accept", "application/vnd.github+json")
+    req.add_header("User-Agent", "wb-checkin")
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw = resp.read().decode("utf-8", "ignore")
+            return resp.status, (json.loads(raw) if raw else {})
+    except urllib.error.HTTPError as exc:
+        return exc.code, None
+    except Exception:
+        return 0, None
+
+
+def pull_store_accounts() -> tuple[list[dict[str, Any]] | None, str | None]:
+    """从私有仓库读取最新账号登态；失败返回 (None, sha)"""
+    repo = _gh_store_repo()
+    token = _gh_store_token()
+    if not repo or not token:
+        return None, None
+    path = _gh_store_path()
+    status, body = _gh_api("GET", f"https://api.github.com/repos/{repo}/contents/{path}", token)
+    if status != 200 or not isinstance(body, dict) or not body.get("content"):
+        return None, None
+    try:
+        decoded = base64.b64decode(body["content"]).decode("utf-8")
+        arr = json.loads(decoded)
+    except Exception:
+        return None, None
+    if isinstance(arr, dict):
+        arr = [arr]
+    if not isinstance(arr, list):
+        return None, None
+    return arr, body.get("sha")
+
+
+def push_store_accounts(accounts: list[dict[str, Any]], sha: str | None) -> bool:
+    repo = _gh_store_repo()
+    token = _gh_store_token()
+    if not repo or not token:
+        return False
+    path = _gh_store_path()
+    content = base64.b64encode(json.dumps(accounts, ensure_ascii=False, indent=1).encode("utf-8")).decode("ascii")
+    payload: dict[str, Any] = {"message": "rotate workbuddy tokens", "content": content}
+    if sha:
+        payload["sha"] = sha
+    status, body = _gh_api("PUT", f"https://api.github.com/repos/{repo}/contents/{path}", token, payload)
+    return status in (200, 201)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="WorkBuddy 云端每日签到")
     parser.add_argument(
@@ -2316,7 +2385,28 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     global _CREDS_OVERRIDE
-    multi = load_multi_creds()
+    store_arr, store_sha = pull_store_accounts()
+    pushed = False
+    if store_arr is not None:
+        multi = []
+        for item in store_arr:
+            if not isinstance(item, dict):
+                continue
+            access = str(item.get("access_token") or "").strip()
+            refresh = str(item.get("refresh_token") or "").strip()
+            if not access and not refresh:
+                continue
+            multi.append({
+                "access_token": access,
+                "refresh_token": refresh,
+                "uid": str(item.get("uid") or "").strip(),
+                "domain": str(item.get("domain") or "www.workbuddy.cn").strip() or "www.workbuddy.cn",
+                "enterprise_id": str(item.get("enterprise_id") or "").strip(),
+            })
+        if not multi:
+            raise CheckinError("账号存储为空", EXIT_USAGE)
+    else:
+        multi = load_multi_creds()
     if multi is not None:
         rc = 0
         for idx, creds in enumerate(multi, 1):
@@ -2332,6 +2422,23 @@ def main(argv: list[str] | None = None) -> int:
                 one = exc.exit_code
             if one != 0:
                 rc = 1
+        # 把轮换后的登态写回共享存储
+        if store_arr is not None:
+            try:
+                # 保留原条目的其他字段
+                changed = False
+                by_uid = {str(x.get("uid") or ""): x for x in store_arr if isinstance(x, dict)}
+                for creds in multi:
+                    old = by_uid.get(creds.get("uid") or "")
+                    if old is None:
+                        continue
+                    for k in ("access_token", "refresh_token"):
+                        if creds.get(k) and creds.get(k) != old.get(k):
+                            old[k] = creds[k]; changed = True
+                if changed:
+                    pushed = push_store_accounts(store_arr, store_sha)
+            except Exception:
+                pass
         return rc
     try:
         return run(status_only=args.status)
