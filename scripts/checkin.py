@@ -21,6 +21,7 @@ ALLOWED_API_BASES = (
     "https://www.codebuddy.cn",
     "https://copilot.tencent.com",
     "https://www.workbuddy.cn",
+    "https://www.workbuddy.ai",
 )
 DEFAULT_DOMAIN = "www.codebuddy.cn"
 STATUS_PATHS = (
@@ -193,11 +194,14 @@ def load_multi_creds() -> list[dict[str, str]] | None:
     for item in arr:
         if not isinstance(item, dict):
             continue
+        if item.get("enabled") is False:
+            continue
         access = str(item.get("access_token") or "").strip()
         refresh = str(item.get("refresh_token") or "").strip()
         if not access and not refresh:
             continue
-        domain = str(item.get("domain") or "").strip() or "www.workbuddy.cn"
+        region = str(item.get("region") or "").strip().lower()
+        domain = str(item.get("domain") or "").strip() or ("www.workbuddy.ai" if region == "intl" else "www.workbuddy.cn")
         out.append({
             "access_token": access,
             "refresh_token": refresh,
@@ -284,11 +288,13 @@ def api_bases() -> list[str]:
     if _CREDS_OVERRIDE:
         cur_domain = str(_CREDS_OVERRIDE.get("domain") or "").lower()
     domain = (_env("WORKBUDDY_DOMAIN") or cur_domain or DEFAULT_DOMAIN).lower()
+    if domain == "www.workbuddy.ai":
+        return ["https://www.workbuddy.ai"]
     preferred = f"https://{domain}" if domain in {"www.codebuddy.cn", "copilot.tencent.com", "www.workbuddy.cn"} else ""
     if preferred in ALLOWED_API_BASES:
-        rest = [base for base in ALLOWED_API_BASES if base != preferred]
+        rest = [base for base in ALLOWED_API_BASES if base != preferred and base != "https://www.workbuddy.ai"]
         return [preferred, *rest]
-    return list(ALLOWED_API_BASES)
+    return [b for b in ALLOWED_API_BASES if b != "https://www.workbuddy.ai"]
 
 
 def build_headers(creds: dict[str, str]) -> dict[str, str]:
@@ -2392,15 +2398,19 @@ def main(argv: list[str] | None = None) -> int:
         for item in store_arr:
             if not isinstance(item, dict):
                 continue
+            if item.get("enabled") is False:
+                continue
             access = str(item.get("access_token") or "").strip()
             refresh = str(item.get("refresh_token") or "").strip()
             if not access and not refresh:
                 continue
+            region = str(item.get("region") or "").strip().lower()
+            dom = str(item.get("domain") or "").strip() or ("www.workbuddy.ai" if region == "intl" else "www.workbuddy.cn")
             multi.append({
                 "access_token": access,
                 "refresh_token": refresh,
                 "uid": str(item.get("uid") or "").strip(),
-                "domain": str(item.get("domain") or "www.workbuddy.cn").strip() or "www.workbuddy.cn",
+                "domain": dom,
                 "enterprise_id": str(item.get("enterprise_id") or "").strip(),
             })
         if not multi:
